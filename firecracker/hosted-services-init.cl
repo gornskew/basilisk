@@ -193,6 +193,10 @@ deployment and its books, and this VM books nothing."
   (hosted-set "*PASSWORD-FILE*" nil)
   (hosted-set "*PASSWORD*" token)
   (hosted-set "*UNLOCK-TOKEN*" nil)
+  ;; every page instance here is the author's: behind the lock too (a
+  ;; deployment's VM leaves its instances public; a lab without the switch
+  ;; skips it)
+  (when (hosted-find "*LOCK-INSTANCES?*" :prompt-lab) (hosted-set "*LOCK-INSTANCES?*" t))
   (hosted-set "*BROWSING?*" t)
   (hosted-set "*TURNSTILE-SITE-KEY*" nil)
   (hosted-set "*DEPLOYMENTS?*" nil)
