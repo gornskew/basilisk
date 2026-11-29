@@ -64,7 +64,11 @@
 # front reads.  The author's work lives on ONE disk per author
 # ($FC_DIR/authors/<hash of the wallet>.data.ext4, hard-linked as the VM's
 # own while it flies), so their private archive carries over from session
-# to session; one session per author at a time.  A session ends when its
+# to session; one session per author at a time.  An author's disk is
+# HANGAR_AUTHOR_DISK_SIZE (1G, sparse: it costs only what is written), its
+# own size and not a deployment's; one made smaller before is grown to it
+# when a session of theirs is raised, only while no VM holds it (e2fsck,
+# then resize2fs, logged).  A session ends when its
 # lab has been idle HANGAR_SESSION_IDLE (7200 s), has flown
 # HANGAR_SESSION_MAX (43200 s), or its request is withdrawn; at most
 # HANGAR_MAX_SESSIONS (4) fly at once, the rest wait.  HANGAR_SESSION_LAB
@@ -110,7 +114,7 @@ SNAPSHOT=${HANGAR_SNAPSHOT:-1}
 RETIRE_DAYS=${HANGAR_RETIRE_DAYS:-30}; STOPPED_DAYS=${HANGAR_STOPPED_DAYS:-30}
 SPOOL=$FC_DIR/spool; MAX_SESSIONS=${HANGAR_MAX_SESSIONS:-4}
 SESSION_IDLE=${HANGAR_SESSION_IDLE:-7200}; SESSION_MAX=${HANGAR_SESSION_MAX:-43200}
-SESSION_LAB=${HANGAR_SESSION_LAB:-prompt-lab-private}
+SESSION_LAB=${HANGAR_SESSION_LAB:-prompt-lab-private}; AUTHOR_DISK_SIZE=${HANGAR_AUTHOR_DISK_SIZE:-1G}
 PRIVATE_ROOT=${HANGAR_PRIVATE_ROOT:-$FC_DIR/private-deployed}; FRONT_URL=${HANGAR_FRONT_URL:-}
 EGRESS=${HANGAR_EGRESS:-gate}; export EGRESS
 ADMIN_URL=${CYCLOPS_ADMIN_URL:-http://transporter-room/_cyclops}; ADMIN_SECRET=${CYCLOPS_ADMIN_SECRET:-}
@@ -334,6 +338,25 @@ session_prefix() { if [ "$ENGINE" = solid ]; then echo /prompt-lab/solid; else e
 session_gport() { if [ "$ENGINE" = solid ]; then echo 9088; else echo 9080; fi; }
 sessions_running() { local n=0 f; for f in "$run"/pl-*.pid; do [ -f "$f" ] && kill -0 "$(cat "$f")" 2>/dev/null && n=$((n+1)); done; echo $n; }
 author_disk() { echo "$FC_DIR/authors/$(printf '%s' "$1" | sha256sum | cut -c1-16).data.ext4"; }   # author_disk WALLET
+author_disk_grow() {   # author_disk_grow DISK ID: to AUTHOR_DISK_SIZE when it is smaller, only while no VM holds it
+    local disk=$1 id=$2 have want links out rc
+    want=$(numfmt --from=iec "$AUTHOR_DISK_SIZE" 2>/dev/null) || { log "$id: HANGAR_AUTHOR_DISK_SIZE=$AUTHOR_DISK_SIZE is not a size; the author's disk is left as it is"; return 0; }
+    have=$(stat -c %s "$disk")
+    [ "$have" -lt "$want" ] || return 0
+    # a second name for the disk is a VM's link to it (one that went down
+    # without ending leaves one): attached, or may be, and never resized
+    links=$(stat -c %h "$disk")
+    if [ "$links" != 1 ]; then log "$id: the author's disk has $links links, so a VM may hold it; not grown"; return 0; fi
+    out=$(e2fsck -f -p "$disk" 2>&1); rc=$?
+    if [ "$rc" -ge 4 ]; then log "$id: e2fsck left errors on the author's disk (exit $rc); not grown: $(printf '%s' "$out" | tail -1)"; return 0; fi
+    truncate -s "$want" "$disk" || { log "$id: the author's disk could not be extended; not grown"; return 0; }
+    if out=$(resize2fs "$disk" 2>&1); then
+        log "$id: the author's disk grown from $(numfmt --to=iec "$have") to $AUTHOR_DISK_SIZE (e2fsck exit $rc)"
+    else
+        # the file is longer than its filesystem then, which mounts as before
+        log "$id: resize2fs refused the author's disk, its filesystem left at $(numfmt --to=iec "$have"): $(printf '%s' "$out" | tail -1)"
+    fi
+}
 session_answer() {   # session_answer ID STATE [REASON]: the front's word on the request
     local tmp=$SPOOL/ready/.$1.json
     jq -cn --arg id "$1" --arg s "$2" --arg r "${3:-}" --arg h "$1.$APPS_DOMAIN" \
@@ -388,7 +411,9 @@ sessions() {   # one pass over the private sessions' spool
         rm -f "$run/$id.waiting"
         disk=$(author_disk "$wallet"); mkdir -p "$FC_DIR/authors"
         if [ ! -f "$disk" ]; then
-            $HOSTED blank "au-$id" >/dev/null && mv "$FC_DIR/au-$id.data.ext4" "$disk" && log "$id: a new author's disk"
+            DATA_SIZE=$AUTHOR_DISK_SIZE $HOSTED blank "au-$id" >/dev/null && mv "$FC_DIR/au-$id.data.ext4" "$disk" && log "$id: a new author's disk ($AUTHOR_DISK_SIZE)"
+        else
+            author_disk_grow "$disk" "$id"
         fi
         ln -f "$disk" "$FC_DIR/$id.data.ext4"; echo "$wallet" > "$run/$id.wallet"
         port=$(next_port)

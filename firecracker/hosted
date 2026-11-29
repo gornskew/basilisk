@@ -8,7 +8,8 @@
 #   hosted disk NAME [DIR]       NAME.data.ext4 (64 MiB) from the deployment's directory,
 #                                DIR or /deployments/<engine>/NAME
 #   hosted blank NAME            NAME.data.ext4 empty (a private session's disk: its sessions,
-#                                archive and files), the size every restored VM's disk is
+#                                archive and files), DATA_SIZE (the hangar gives an
+#                                author's disk a size of its own, larger)
 #   hosted template [ENGINE]     boot ENGINE's rootfs as a TEMPLATE (the lab loaded, no
 #                                deployment), snapshot it under snap/ENGINE, stop it
 #   hosted up NAME [PORT]        NAME's VM, published on PORT of this container:
@@ -315,7 +316,10 @@ cmd_up() {
     [ -f "$FC_DIR/$name.data.ext4" ] || cmd_disk "$name"
     [ -r /dev/kvm ] || die "/dev/kvm not accessible"
     echo "$port" > "$run/$name.port"; echo "$ENGINE" > "$run/$name.engine"
-    if snapshot_fresh "$ENGINE" && [ "$(stat -c %s "$FC_DIR/$name.data.ext4")" = "$(stat -c %s "$FC_DIR/template-data.ext4" 2>/dev/null || echo 0)" ]; then
+    # a deployment's disk the size of the template's is restored; a private
+    # session always is (it has no cold path), its disk resized after the load
+    if snapshot_fresh "$ENGINE" && { [ "${MODE:-deployment}" = session ] \
+           || [ "$(stat -c %s "$FC_DIR/$name.data.ext4")" = "$(stat -c %s "$FC_DIR/template-data.ext4" 2>/dev/null || echo 0)" ]; }; then
         up_restored "$name" "$port" "$gport"
     else
         up_cold "$name" "$port" "$gport"
@@ -336,6 +340,14 @@ up_restored() {  # the lab already loaded: restore, activate, publish
     local s=$run/$name.sock
     expect 204 "$s" PUT /snapshot/load "{\"snapshot_path\": \"$snap/vmstate\", \"mem_backend\": {\"backend_type\": \"File\", \"backend_path\": \"$snap/mem\"}, \"resume_vm\": true, \"clock_realtime\": true, \"network_overrides\": [{\"iface_id\": \"eth0\", \"host_dev_name\": \"host$slot\"}]}"
     local t2; t2=$(now)
+    # the snapshot holds the size of the template's placeholder disk: a disk
+    # of another size (an author's, larger) is read again by Firecracker,
+    # which tells the guest, before activation mounts it at /data
+    local have tsize; have=$(stat -L -c %s "$vmdir/data.ext4"); tsize=$(stat -c %s "$FC_DIR/template-data.ext4" 2>/dev/null || echo 0)
+    if [ "$have" != "$tsize" ]; then
+        expect 204 "$s" PATCH /drives/data '{"drive_id": "data", "path_on_host": "data.ext4"}'
+        echo "$name: its data disk is $(numfmt --to=iec "$have"), the template's $(numfmt --to=iec "$tsize"): the drive read again after the load"
+    fi
     wait_http "http://$TEMPLATE_GUEST:$gport/lisply/ping-lisp" 20 || { flock -u 9; cmd_down "$name"; die "$name: the restored clone does not answer"; }
     local code answer
     local session=""

@@ -258,6 +258,15 @@ from anyone, and finds nothing here (404)."
                 (- now last) count busy)))))
 
 (defun hosted-publish-session ()
+  ;; the workspaces of the author's earlier sessions, on the disk they
+  ;; carry from session to session: what of them the archive lacks goes
+  ;; there, the rest is removed (a lab without the function skips it)
+  (let ((reap (hosted-find "REAP-EARLIER-WORKSPACES!" :prompt-lab)))
+    (when (and reap (fboundp reap))
+      (handler-case
+          (multiple-value-bind (count kib) (funcall reap)
+            (format t "~&[hosted-init] the author's earlier workspaces: ~a removed (~a KiB)~%" (or count 0) (or kib 0)))
+        (error (e) (format t "~&[hosted-init] the author's earlier workspaces were not removed: ~a~%" e)))))
   (funcall (hosted-lab-symbol "PUBLISH-PROMPT-LAB!"))
   (let ((sheet (hosted-find "PUBLISH-LAB-SHEET!" :prompt-lab)))
     (when (and sheet (fboundp sheet)) (funcall sheet)))

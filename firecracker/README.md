@@ -432,7 +432,19 @@ restored from the same snapshot as the apps.  The pieces:
   `/fc/authors/<sha256 of the key, 16 hex>.data.ext4`, hard-linked as
   the VM's own while it flies (a symlink would fail the size check a
   restore makes), so the private archive carries over from one
-  session to the next.  It is kept when a session ends.
+  session to the next.  It is kept when a session ends.  It has a
+  size of its own, `HANGAR_AUTHOR_DISK_SIZE` (1G, a sparse file that
+  costs only what is written), where a deployment's is 64M; a disk
+  made smaller before is grown to it when a session of its author's is
+  raised (`e2fsck -f -p`, then `resize2fs`, logged), and only while
+  nothing else links to it: a disk a VM may hold is never resized.
+  The snapshot holds the template's 64M placeholder, so after the
+  load the hangar has Firecracker read the drive again
+  (`PATCH /drives/data`) and the guest mounts the whole disk; its log
+  line at activation gives the size and what is free.  At activation
+  the lab removes the workspaces of the author's earlier sessions
+  (what the archive lacks of them goes there first); the archive
+  stays.
 
 - **Selling from a session.**  When the gate allows the author to sell
   as the session opens, the front marks the request
@@ -560,6 +572,7 @@ and its `.secrets`.  A new host needs:
 | `HANGAR_ENGINE` | gendl | the engine whose rootfs this room flies |
 | `HANGAR_MAX_VMS` | 0 | deployments and sessions together (0: the room's memory cap) |
 | `HANGAR_MAX_SESSIONS` | 4 | private sessions at once |
+| `HANGAR_AUTHOR_DISK_SIZE` | 1G | an author's disk (sparse); a smaller one is grown when its author's session is raised |
 | `HANGAR_SESSION_IDLE` / `_MAX` | 7200 / 43200 s | when a session ends |
 | `HANGAR_SESSION_LAB` | prompt-lab-private | the sessions' lab name at the gate, and their deployments' |
 | `HANGAR_FRONT_URL` | unset | the front's session doors as a VM reaches them (unset: no session deploys) |

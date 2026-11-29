@@ -62,7 +62,8 @@ if [ -n "$template" ]; then
         blockdev --flushbufs /dev/vdb 2>/dev/null; echo 3 > /proc/sys/vm/drop_caches
         mkdir -p /data
         if mount /dev/vdb /data && chown -R "$GUEST_USER" /data; then
-            touch /run/hosted/mounted; echo "hosted: activated, /data mounted from /dev/vdb"
+            touch /run/hosted/mounted
+            echo "hosted: activated, /data mounted from /dev/vdb ($(df -k /data | awk 'NR==2{print $2" KiB, "$4" KiB free"}'))"
         else
             touch /run/hosted/mount-failed; echo "hosted: activation could not mount /dev/vdb"
         fi
