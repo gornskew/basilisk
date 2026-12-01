@@ -70,8 +70,12 @@ upper-case name there is another symbol."
 
 ;; What every runtime of this rootfs shares: the lab's own doors shut (no
 ;; sessions, no agent, no browsing), tolls taken through the gate, and
-;; the books kept by the lab, not here.  The engine is the image's
-;; unless the kernel line names the solids lab.
+;; the books kept by the lab, not here.  The engine is set, never read
+;; from the image: :solid when the kernel line names the solids lab,
+;; :gendl otherwise.  The lab's default reads the image's :smlib feature,
+;; which the Gendl images carry too since 2026-11-30; read that way, a
+;; plain runtime took itself for the solids lab and found none of its
+;; deployments.
 (hosted-set "*ARCHIVE-ROOT*" nil)
 (hosted-set "*PASSWORD-FILE*" nil)
 (hosted-set "*EXTERNAL-AGENT?*" nil)
@@ -79,9 +83,10 @@ upper-case name there is another symbol."
 (hosted-set "*TOLL-PROVIDER*" :stripe)
 (hosted-set "*DEPLOYMENT-PAYMENTS?*" t)
 (when (hosted-find "*BOOKS?*" :prompt-lab) (hosted-set "*BOOKS?*" nil))
-(when (equal (hosted-arg "hosted.engine") "solid")
-  (hosted-set "*URL-PREFIX*" "/prompt-lab/solid")
-  (hosted-set "*ENGINE*" :solid))
+(cond ((equal (hosted-arg "hosted.engine") "solid")
+       (hosted-set "*URL-PREFIX*" "/prompt-lab/solid")
+       (hosted-set "*ENGINE*" :solid))
+      (t (hosted-set "*ENGINE*" :gendl)))
 
 ;; THE DOORS A RUNTIME DOES NOT OPEN (2026-11-23).  A deployed application
 ;; offers its own addresses and nothing a developer works through; a
