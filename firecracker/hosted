@@ -172,9 +172,26 @@ tap_make() {  # tap_make NAME ADDRESS/BITS
     ip addr add "$2" dev "$1"
     ip link set dev "$1" up
 }
+net_sweep() {  # net_sweep GUEST: every rule that names GUEST's address, gone
+    # The slot is NAME's alone (slot_give), so a rule naming its address now
+    # is one a previous holder left -- a VM that died without its down, or a
+    # room that outlived a script whose slots could collide -- and a DNAT
+    # from another port, an egress DROP or a reply rule out of order would
+    # steer or drop this guest's traffic.  Taken away before NAME's own go in.
+    local g=$1 t r
+    for t in filter nat; do
+        # (no rule at all is the usual case: grep's 1 must not end the script under pipefail)
+        iptables -t "$t" -S 2>/dev/null | { grep -E -- "(-s|-d) $g/32 |--to-destination $g:" || true; } | sed 's/^-A /-D /' \
+            | while read -r r; do
+                # shellcheck disable=SC2086  # the rule's words, as -S printed them
+                iptables -t "$t" $r 2>/dev/null || true
+            done
+    done
+}
 nat_up() {  # nat_up NAME PORT GUESTPORT: NAT out for the guest, DNAT in from the hangar's PORT
     local slot; slot=$(slot_of "$1"); [ -n "$slot" ] || die "$1: no slot given (slot_give)"
     local g; g=$(guest_ip "$slot")
+    net_sweep "$g"
     iptables -t nat -C POSTROUTING -s "$g/32" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s "$g/32" -j MASQUERADE
     # only what is addressed to the hangar itself: without the address type, a
     # guest's own connection to any host on PORT was taken to this VM
@@ -215,9 +232,12 @@ egress_up() {  # egress_up NAME GUEST-ADDRESS
     local rules=()
     if [ "${EGRESS:-gate}" = open ]; then
         rules=("-s $g/32 -j ACCEPT")
+    # the replies' rule: recorded (so down takes it away) only when THIS raise
+    # added it -- one found already there is someone else's, and deleting it
+    # at our down once left a guest's replies behind another's DROP
     elif iptables -C FORWARD -s "$g/32" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null \
-         || iptables -A FORWARD -s "$g/32" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null; then
-        echo "-s $g/32 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT" >> "$f"
+         || { iptables -A FORWARD -s "$g/32" -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null \
+              && echo "-s $g/32 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT" >> "$f"; }; then
         for u in "$(guest_gate_url "$GATE_URL")" ${FRONT:+"$(guest_gate_url "$FRONT")"}; do
             hp=$(url_hostport "$u")
             rules+=("-s $g/32 -d ${hp% *} -p tcp --dport ${hp#* } -j ACCEPT")
@@ -537,6 +557,9 @@ cmd_ip() {   # the guest's address
 cmd_fresh() { snapshot_fresh "${1:-$ENGINE}"; }       # exit 0 when ENGINE's snapshot is newer than its rootfs
 cmd_slot() { slot_give "${1:?name}"; }
 cmd_release() { slot_release "${1:?name}"; }
+
+# a check sources the functions above and stops here (HOSTED_FUNCTIONS_ONLY=1), as hangar-init's do
+if [ "${HOSTED_FUNCTIONS_ONLY:-}" = 1 ]; then return 0 2>/dev/null || exit 0; fi
 
 cmd=${1:-}; shift || true
 case $cmd in
