@@ -167,7 +167,10 @@ the image's user; grants and purses the runtime writes land there and
 survive the VM's restarts.  `up` makes it when it is missing.
 
 **Boot** (`hosted up NAME [PORT]`): the VM gets a tap of its own on a
-/30 (`172.16.N.0`, N from the name), NAT out through the hangar's
+/30 (`172.16.N.0`, N its slot: the first of 1..200 no other name holds,
+searched from a hash of the name and kept in `$FC_DIR/slots/NAME`, so
+two names never share a tap; `hosted slot` and `hosted release` give and
+free one by hand), NAT out through the hangar's
 address so the guest reaches the gate, and a DNAT from the hangar's
 PORT to the guest's 9080 so the proxy reaches the application; the
 kernel command line carries `hosted.gate` (the gate's Messages door),

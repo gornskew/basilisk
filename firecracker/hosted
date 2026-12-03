@@ -16,8 +16,10 @@
 #                                RESTORED from ENGINE's snapshot when there is one (the lab
 #                                already loaded; the clone activated with its own disk,
 #                                address and clock), else booted cold
-#   hosted down NAME             stop it
-#   hosted status                every VM: pid, RSS and PSS, the deployment door's answer
+#   hosted down NAME             stop it (it keeps its slot: see slot_give)
+#   hosted slot NAME             NAME's slot, given now when it has none
+#   hosted release NAME          NAME's slot free again (not while its VM runs)
+#   hosted status                every VM: pid, slot, RSS and PSS, the deployment door's answer
 #   hosted watch NAME            poll the gate's hosting for NAME; stop the VM
 #                                while it is stopped at the gate, start it when not
 #   hosted ip NAME               the guest's address
@@ -80,12 +82,69 @@ snapshot_fresh() {  # snapshot_fresh ENGINE: a snapshot newer than its rootfs
     [ -f "$s/vmstate" ] && [ -f "$s/mem" ] && [ -f "$s/rootfs.ext4" ] && [ -f "$s/lisply-secret" ] && [ ! "$(rootfs_of "$1")" -nt "$s/vmstate" ]
 }
 
-# Each VM: a /30 of its own off 172.16.N.0, tap hostN, guest .2.  A
-# template and a clone being activated sit at 172.16.0.2 behind
-# 172.16.0.1 -- the address the snapshot baked in -- one at a time
-# (the net lock), until the clone moves to its own /30.
-slot_of() {  # a stable small number from the name
-    printf '%d' $(( ( $(printf '%s' "$1" | cksum | cut -d' ' -f1) % 200 ) + 1 ))
+# Each VM: a /30 of its own off 172.16.N.0, tap hostN, guest .2, N its
+# SLOT (1..SLOT_MAX; 0 is the template's).  A template and a clone being
+# activated sit at 172.16.0.2 behind 172.16.0.1 -- the address the
+# snapshot baked in -- one at a time (the net lock), until the clone
+# moves to its own /30.
+#
+# A slot is GIVEN, never computed: once a hash of the name picked it, and
+# two names with the same hash shared one tap, one address and one DNAT
+# target, so the second VM raised took the first one's network and its
+# host was answered by the other's lab.  Now slot_give hands a name the
+# first slot no other name holds, searching from the hash so that a name
+# tends to keep the slot it always had, and keeps it in $SLOTS/NAME,
+# which outlives the hangar's restart (its wipe is of run/).  Every user
+# of the number reads that file (slot_of).  A name holds its slot while
+# it has a disk here or a VM running (slot_live): a deployment between
+# refreshes and a paused one keep theirs; a retired deployment's or an
+# ended session's slot is released (hangar-init calls release), and one
+# left behind is taken back the next time a slot is given.
+SLOTS=$FC_DIR/slots; SLOT_MAX=200
+slot_hash() {  # where NAME's search for a free slot starts
+    printf '%d' $(( ( $(printf '%s' "$1" | cksum | cut -d' ' -f1) % SLOT_MAX ) + 1 ))
+}
+slot_of() {  # slot_of NAME: the slot NAME was given, or nothing
+    local s; s=$(cat "$SLOTS/$1" 2>/dev/null || true)
+    if [[ $s =~ ^[0-9]+$ ]] && [ "$s" -ge 1 ] && [ "$s" -le "$SLOT_MAX" ]; then echo "$s"; fi
+}
+slot_live() {  # slot_live NAME: NAME still holds its slot: its disk is here, or its VM runs
+    [ -e "$FC_DIR/$1.data.ext4" ] && return 0
+    [ -f "$run/$1.pid" ] && kill -0 "$(cat "$run/$1.pid" 2>/dev/null)" 2>/dev/null
+}
+slot_lock() { mkdir -p "$SLOTS"; exec 8>"$SLOTS/.lock"; flock -x -w 60 8 || die "the slot lock is held past 60 s"; }
+slot_unlock() { flock -u 8 2>/dev/null || true; exec 8>&-; }
+slot_give() {  # slot_give NAME: NAME's slot, given now when it has none; dies when every slot is held
+    local name=$1 s n f other taken=" " _
+    slot_lock
+    s=$(slot_of "$name")
+    if [ -z "$s" ]; then
+        for f in "$SLOTS"/*; do
+            [ -f "$f" ] || continue
+            other=${f##*/}; [ "$other" = "$name" ] && continue
+            # another name's slot is taken while it holds it; one left behind is taken back
+            if slot_live "$other"; then taken="$taken$(slot_of "$other") "; else rm -f "$f"; fi
+        done
+        n=$(slot_hash "$name")
+        for _ in $(seq 1 "$SLOT_MAX"); do
+            # a tap of that number still up is someone's too, whatever the files say
+            case $taken in *" $n "*) ;; *) ip link show "host$n" >/dev/null 2>&1 || { s=$n; break; } ;; esac
+            n=$(( n % SLOT_MAX + 1 ))
+        done
+        if [ -z "$s" ]; then slot_unlock; die "$name: no free slot: all $SLOT_MAX are held (the names are the files in $SLOTS)"; fi
+        echo "$s" > "$SLOTS/.$name.new" && mv "$SLOTS/.$name.new" "$SLOTS/$name"
+    fi
+    slot_unlock
+    echo "$s"
+}
+slot_release() {  # slot_release NAME: NAME's slot free again, unless its VM runs
+    local name=$1
+    slot_lock
+    if [ -f "$run/$name.pid" ] && kill -0 "$(cat "$run/$name.pid" 2>/dev/null)" 2>/dev/null; then
+        slot_unlock; die "$name: its VM runs; its slot stays"
+    fi
+    rm -f "$SLOTS/$name"
+    slot_unlock
 }
 tap_ip() { echo "172.16.$1.1"; }
 guest_ip() { echo "172.16.$1.2"; }
@@ -114,7 +173,8 @@ tap_make() {  # tap_make NAME ADDRESS/BITS
     ip link set dev "$1" up
 }
 nat_up() {  # nat_up NAME PORT GUESTPORT: NAT out for the guest, DNAT in from the hangar's PORT
-    local slot; slot=$(slot_of "$1"); local g; g=$(guest_ip "$slot")
+    local slot; slot=$(slot_of "$1"); [ -n "$slot" ] || die "$1: no slot given (slot_give)"
+    local g; g=$(guest_ip "$slot")
     iptables -t nat -C POSTROUTING -s "$g/32" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s "$g/32" -j MASQUERADE
     # only what is addressed to the hangar itself: without the address type, a
     # guest's own connection to any host on PORT was taken to this VM
@@ -124,7 +184,11 @@ nat_up() {  # nat_up NAME PORT GUESTPORT: NAT out for the guest, DNAT in from th
     egress_up "$1" "$g"
 }
 net_down() {  # net_down NAME PORT GUESTPORT
-    local slot; slot=$(slot_of "$1"); local g; g=$(guest_ip "$slot")
+    # no slot: no tap, address or DNAT of NAME's to take away -- and never
+    # another name's, which a number worked out here might be
+    local slot; slot=$(slot_of "$1")
+    if [ -z "$slot" ]; then egress_down "$1"; return 0; fi
+    local g; g=$(guest_ip "$slot")
     iptables -t nat -D PREROUTING -p tcp --dport "$2" -m addrtype --dst-type LOCAL -j DNAT --to-destination "$g:$3" 2>/dev/null || true
     iptables -t nat -D PREROUTING -p tcp --dport "$2" -j DNAT --to-destination "$g:$3" 2>/dev/null || true   # the form before the address type
     iptables -t nat -D OUTPUT -o lo -p tcp --dport "$2" -j DNAT --to-destination "$g:$3" 2>/dev/null || true
@@ -186,7 +250,8 @@ cpus_of() {  # cpus_of NAME: the CPU list NAME's firecracker is held to, or noth
         a=${part%-*}; b=${part#*-}
         for ((; a <= b; a++)); do list+=("$a"); done
     done
-    echo "${list[$(( $(slot_of "$1") % ${#list[@]} ))]}"
+    local slot; slot=$(slot_of "$1")
+    echo "${list[$(( ${slot:-0} % ${#list[@]} ))]}"
 }
 start_fc() {  # start_fc NAME VMDIR: firecracker for NAME in VMDIR; its pid in run/NAME.pid
     local name=$1 vmdir=$2 s=$run/$1.sock cpus; rm -f "$s"; cpus=$(cpus_of "$1")
@@ -315,6 +380,8 @@ cmd_up() {
     fi
     [ -f "$FC_DIR/$name.data.ext4" ] || cmd_disk "$name"
     [ -r /dev/kvm ] || die "/dev/kvm not accessible"
+    # its slot (its tap, /30 and address), given before anything uses the number
+    slot_give "$name" >/dev/null
     echo "$port" > "$run/$name.port"; echo "$ENGINE" > "$run/$name.engine"
     # a deployment's disk the size of the template's is restored; a private
     # session always is (it has no cold path), its disk resized after the load
@@ -327,7 +394,7 @@ cmd_up() {
 }
 
 up_restored() {  # the lab already loaded: restore, activate, publish
-    local name=$1 port=$2 gport=$3 slot; slot=$(slot_of "$1")
+    local name=$1 port=$2 gport=$3 slot; slot=$(slot_of "$1"); [ -n "$slot" ] || die "$name: no slot given"
     local snap; snap=$(snap_of "$ENGINE"); local vmdir=$FC_DIR/vm/$name; mkdir -p "$vmdir"
     local t0; t0=$(now)
     # its own copy, at the name the snapshot recorded (a reflink where the volume's filesystem has them)
@@ -382,7 +449,7 @@ up_restored() {  # the lab already loaded: restore, activate, publish
 }
 
 up_cold() {  # no snapshot: boot, and the lab compiles in the VM
-    local name=$1 port=$2 gport=$3 slot; slot=$(slot_of "$1")
+    local name=$1 port=$2 gport=$3 slot; slot=$(slot_of "$1"); [ -n "$slot" ] || die "$name: no slot given"
     local rootfs; rootfs=$(rootfs_of "$ENGINE"); [ -f "$rootfs" ] && [ -f "$kernel" ] || die "no $rootfs or kernel"
     local vmdir=$FC_DIR/vm/$name; mkdir -p "$vmdir"
     tap_make "host$slot" "$(tap_ip "$slot")/30"
@@ -420,7 +487,7 @@ cmd_down() {
 }
 
 cmd_status() {
-    printf '%-20s %8s %10s %10s %6s %s\n' vm pid 'RSS MiB' 'PSS MiB' port door
+    printf '%-20s %8s %5s %10s %10s %6s %s\n' vm pid slot 'RSS MiB' 'PSS MiB' port door
     local f
     for f in "$run"/*.pid; do
         [ -f "$f" ] || continue
@@ -430,10 +497,10 @@ cmd_status() {
         prefix=/prompt-lab; [ "$(cat "$run/$id.engine" 2>/dev/null)" = solid ] && prefix=/prompt-lab/solid
         kill -0 "$p" 2>/dev/null || { echo "$id: not running"; continue; }
         # the deployment's own door (302 to its instance) says the runtime is up, not only the Lisp
-        door=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://$(guest_ip "$slot"):$gport$prefix/d/$id" || echo -)
-        awk -v id="$id" -v pid="$p" -v port="$port" -v door="$door" '
+        door=-; [ -n "$slot" ] && door=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://$(guest_ip "$slot"):$gport$prefix/d/$id" || echo -)
+        awk -v id="$id" -v pid="$p" -v slot="${slot:--}" -v port="$port" -v door="$door" '
             /^Rss:/ {rss+=$2} /^Pss:/ {pss+=$2}
-            END {printf "%-20s %8s %10.0f %10.0f %6s %s\n", id, pid, rss/1024, pss/1024, port, door}' "/proc/$p/smaps_rollup"
+            END {printf "%-20s %8s %5s %10.0f %10.0f %6s %s\n", id, pid, slot, rss/1024, pss/1024, port, door}' "/proc/$p/smaps_rollup"
     done
 }
 
@@ -463,11 +530,16 @@ cmd_watch() {
     done
 }
 
-cmd_ip() { guest_ip "$(slot_of "${1:?name}")"; }   # the guest's address
+cmd_ip() {   # the guest's address
+    local slot; slot=$(slot_of "${1:?name}"); [ -n "$slot" ] || die "$1: no slot given"
+    guest_ip "$slot"
+}
 cmd_fresh() { snapshot_fresh "${1:-$ENGINE}"; }       # exit 0 when ENGINE's snapshot is newer than its rootfs
+cmd_slot() { slot_give "${1:?name}"; }
+cmd_release() { slot_release "${1:?name}"; }
 
 cmd=${1:-}; shift || true
 case $cmd in
-    disk|blank|template|up|down|status|watch|ip|fresh) "cmd_$cmd" "$@" ;;
+    disk|blank|template|up|down|status|watch|ip|fresh|slot|release) "cmd_$cmd" "$@" ;;
     *) sed -n '2,/^set -euo/p' "$0" | sed '$d'; exit 1 ;;
 esac

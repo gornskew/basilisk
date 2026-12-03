@@ -304,6 +304,7 @@ retire_disk() {   # retire_disk NAME [WHY]: its disk out of the live name, its r
     e2fsck -fy "$disk" >/dev/null 2>&1 || true
     for top in prompt-lab-deployed prompt-lab; do debugfs -R "rdump /$top $d/tree" "$disk" >/dev/null 2>&1 || true; done
     mv "$disk" "$d/data.ext4"; echo "$at" > "$d/since"
+    $HOSTED release "$name" >/dev/null 2>&1 || true     # its slot, for another name
     log "$name: $why; its disk retired to $d ($RETIRE_DAYS days to come back to its author; its records kept for good)"
 }
 
@@ -367,6 +368,7 @@ session_end() {   # session_end ID WHY: the VM down, the author's disk kept, the
     $HOSTED down "$id" >/dev/null 2>&1 || true; vm_gone "$pid"
     register "$id" gone
     rm -f "$FC_DIR/$id.data.ext4" "$run/$id.wallet"      # the link; the author's disk stays
+    $HOSTED release "$id" >/dev/null 2>&1 || true        # and its slot
     session_answer "$id" ended "$why"; rm -f "$SPOOL/requests/$id.json"
     log "$id: the private session ended ($why)"
 }
@@ -638,7 +640,7 @@ mkdir -p "$SPOOL/requests" "$SPOOL/ready" && chmod 1777 "$SPOOL" "$SPOOL/request
 mkdir -p "$PRIVATE_ROOT" "$FC_DIR/private-stamps" && chmod 1777 "$PRIVATE_ROOT"
 for f in "$SPOOL/ready"/pl-*.json; do
     [ -f "$f" ] && [ "$(jq -r .state "$f" 2>/dev/null)" = up ] || continue
-    id=$(basename "$f" .json); rm -f "$FC_DIR/$id.data.ext4" "$SPOOL/requests/$id.json"
+    id=$(basename "$f" .json); rm -f "$FC_DIR/$id.data.ext4" "$SPOOL/requests/$id.json"; $HOSTED release "$id" >/dev/null 2>&1 || true
     session_answer "$id" ended "the hangar restarted"
 done
 ip link show 2>/dev/null | sed -n 's/^[0-9]*: \(tpl-[^:@]*\|host[0-9]*\)[:@].*/\1/p' | while read -r t; do ip link del "$t" 2>/dev/null; done
