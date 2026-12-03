@@ -26,9 +26,10 @@ services:
     container_name: ${BASILISK_PREFIX:-}${BASILISK_CREW_READY_ROOM:-ready-room}
     hostname: ready-room
     labels:
-      basilisk.post: "captain"
-      basilisk.module: "ready-room"
-      basilisk.requires: "readymax"
+      - "autoheal.${COMPOSE_PROJECT_NAME:-default}=true"
+      - "basilisk.post=captain"
+      - "basilisk.module=ready-room"
+      - "basilisk.requires=readymax"
     restart: unless-stopped
     stdin_open: true
     tty: true
@@ -83,9 +84,10 @@ services:
     container_name: ${BASILISK_PREFIX:-}${BASILISK_CREW_BRIDGE:-bridge}
     hostname: bridge
     labels:
-      basilisk.post: "first-officer"
-      basilisk.module: "bridge"
-      basilisk.requires: "gendl"
+      - "autoheal.${COMPOSE_PROJECT_NAME:-default}=true"
+      - "basilisk.post=first-officer"
+      - "basilisk.module=bridge"
+      - "basilisk.requires=gendl"
     restart: unless-stopped
     stdin_open: true
     tty: true
@@ -123,9 +125,10 @@ services:
     container_name: ${BASILISK_PREFIX:-}${BASILISK_CREW_ENGINE_ROOM:-engine-room}
     hostname: engine-room
     labels:
-      basilisk.post: "ships-engineer"
-      basilisk.module: "engine-room"
-      basilisk.requires: "gendl"
+      - "autoheal.${COMPOSE_PROJECT_NAME:-default}=true"
+      - "basilisk.post=ships-engineer"
+      - "basilisk.module=engine-room"
+      - "basilisk.requires=gendl"
     restart: unless-stopped
     stdin_open: true
     tty: true
@@ -163,8 +166,9 @@ services:
     container_name: ${BASILISK_PREFIX:-}${BASILISK_CREW_SICK_BAY:-sick-bay}
     hostname: sick-bay
     labels:
-      basilisk.post: "doctor"
-      basilisk.module: "sick-bay"
+      - "autoheal.${COMPOSE_PROJECT_NAME:-default}=true"
+      - "basilisk.post=doctor"
+      - "basilisk.module=sick-bay"
     restart: unless-stopped
     stdin_open: true
     tty: true
@@ -193,10 +197,11 @@ services:
     container_name: ${BASILISK_PREFIX:-}${BASILISK_CREW_MUSEUM_CHAMBER:-museum-chamber}
     hostname: museum-chamber
     labels:
-      basilisk.post: "museum-curator"
-      basilisk.module: "museum-chamber"
-      basilisk.requires: "museum keeping"
-      basilisk.unhurried: "true"
+      - "autoheal.${COMPOSE_PROJECT_NAME:-default}=true"
+      - "basilisk.post=museum-curator"
+      - "basilisk.module=museum-chamber"
+      - "basilisk.requires=museum keeping"
+      - "basilisk.unhurried=true"
     restart: unless-stopped
     stdin_open: true
     tty: true
